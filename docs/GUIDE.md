@@ -80,7 +80,7 @@ pytest -m sitl
 - The tests expect PX4's GCS link to send to UDP 14550 and its offboard link to listen on 14580 (`tests/sitl/conftest.py:58-60`).
 - CI (`.github/workflows/sitl.yml`) runs on `ubuntu-24.04` inside the pinned `px4-dev` container. It clones PX4 and checks the commit, restores or builds `px4_sitl_default`, installs the package with pymavlink 2.4.50, starts PX4 headless with the SIH model (`PX4_SIM_MODEL=sihsim_quadx`), and runs `python3 -m pytest -m sitl -v -p no:cacheprovider` with `CC_SITL_REQUIRED=1` (`.github/workflows/sitl.yml:90-114`). The PX4 console log and build info are uploaded as the `sitl-results` artifact.
 - The signing tests generate a fresh key in each run; no key is stored in the repo. An interrupted run can leave a key in PX4's working directory; the session then fails at the start and asks for a fresh SITL directory (`tests/sitl/conftest.py:145-151`).
-- One unit test needs Linux's `/dev/full` and is skipped elsewhere; a platform-neutral variant runs everywhere (`tests/test_cmdlog.py:352-385`).
+- One unit test needs Linux's `/dev/full` and is skipped elsewhere; a platform-neutral variant runs everywhere (`tests/test_cmdlog.py:352-381`).
 
 ## What's verified
 
@@ -138,4 +138,4 @@ The full trace from requirement and threat to test, with the oracle type of each
 - **Downlink fan-out:** any host inside a peer's AllowedIPs that gets one frame forwarded joins the 8-address downlink list and can push the real GCS off it (`src/cc_proxy/proxy.py:330-335`, `README.md`, section "Running the proxy").
 - **Suppressed drops lose detail:** beyond 10 drop lines per peer per second, only a count is kept, and one sender can use up a peer's budget (`src/cc_proxy/cmdlog.py:40-41`, `README.md`, section "Command log (SR-013)").
 - **One-command gap on a full disk:** a forwarded command whose log line fails is not logged before the loop stops (`src/cc_proxy/proxy.py:316-327`). Log rotation and shipping are out of scope.
-- **Unpinned dependencies outside SITL:** `pyproject.toml:11-14` and the CI unit job (`.github/workflows/ci.yml:15-18`) install the latest pymavlink, pyyaml, pytest and ruff; only the SITL job pins pymavlink.
+- **Unpinned dependencies outside SITL:** `pyproject.toml:11-14` and the CI unit job (`.github/workflows/ci.yml:15-18`) install the latest pymavlink, pyyaml, pytest and ruff; only the SITL job pins pymavlink. The CI workflow also pins its GitHub Actions by tag (`actions/checkout@v4`, `actions/setup-python@v5` at `.github/workflows/ci.yml:11-12`), not by commit SHA as in `.github/workflows/sitl.yml:48`.
