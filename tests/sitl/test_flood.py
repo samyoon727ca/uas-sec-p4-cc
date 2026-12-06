@@ -22,6 +22,7 @@ proxy is shared by the whole session, so the test checks that no
 PARAM_REQUEST_READ reached the proxy before the flood instead of assuming it.
 """
 
+import json
 import time
 
 import pytest
@@ -49,7 +50,7 @@ def counts(stats, peer):
     )
 
 
-def test_flood_is_rate_limited_and_forwarded_requests_answered(via_proxy, proxy):
+def test_flood_is_rate_limited_and_forwarded_requests_answered(via_proxy, proxy, evidence_dir):
     rate = proxy.policy.rate_for(MSG_ID)
     assert FLOOD_RATE >= 4 * rate.rate, "flood must be well above the policy rate"
     peer = proxy.policy.peer_for("127.0.0.1")
@@ -96,11 +97,30 @@ def test_flood_is_rate_limited_and_forwarded_requests_answered(via_proxy, proxy)
         time.sleep(0.05)
     via_proxy.collect(record_reply, REPLY_TIMEOUT)
 
+    upper = rate.rate * (elapsed + TIMING_SLACK) + rate.burst
+    if evidence_dir is not None:
+        evidence = {
+            "message_type": mav2.mavlink_map[MSG_ID].msgname,
+            "peer": peer.name,
+            "rate": rate.rate,
+            "burst": rate.burst,
+            "policy_status": proxy.policy.status,
+            "frames_sent": total,
+            "duration_s": elapsed,
+            "forwarded": forwarded,
+            "rate_limited": limited,
+            "bound": upper,
+            "timing_allowance_s": TIMING_SLACK,
+            "requests_answered": answered,
+        }
+        (evidence_dir / "flood.json").write_text(
+            json.dumps(evidence, indent=2) + "\n", encoding="utf-8"
+        )
+
     assert forwarded + limited == total, (
         f"{total} sent, but {forwarded} forwarded + {limited} rate_limited"
     )
     assert peer_lim - peer_lim_before == limited
-    upper = rate.rate * (elapsed + TIMING_SLACK) + rate.burst
     lower = rate.rate * (elapsed - TIMING_SLACK)
     assert lower <= forwarded <= upper, (
         f"{forwarded} forwarded in {elapsed:.2f}s at rate {rate.rate}/s, burst {rate.burst}; "

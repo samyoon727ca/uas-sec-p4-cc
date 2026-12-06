@@ -94,6 +94,7 @@ jobs:
       - name: Start SITL headless and run the SITL tests
         env:
           CC_SITL_REQUIRED: "1"  # no PX4 HEARTBEAT is a failure here, not a skip
+          CC_EVIDENCE_DIR: results/ve10
         run: |
           mkdir -p results .sitl-root
           cp .px4/sitl/build-info.txt results/px4-build-info.txt
@@ -111,7 +112,7 @@ jobs:
             exit 1
           fi
           status=0
-          python3 -m pytest -m sitl -v -p no:cacheprovider || status=$?
+          python3 -m pytest -m sitl -v -p no:cacheprovider --junitxml results/ve10/junit-sitl.xml || status=$?
           if [[ $status -ne 0 ]]; then
             if kill -0 "$px4_pid" 2>/dev/null; then
               echo "pytest failed (exit $status); PX4 SITL is still running." >&2

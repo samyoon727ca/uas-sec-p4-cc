@@ -1,0 +1,14 @@
+{
+  "message_type": "PARAM_REQUEST_READ",
+  "peer": "cc-local",
+  "rate": 10.0,
+  "burst": 20,
+  "policy_status": "proposed",
+  "frames_sent": 200,
+  "duration_s": 4.0,
+  "forwarded": 60,
+  "rate_limited": 140,
+  "bound": 65.0,
+  "timing_allowance_s": 0.5,
+  "requests_answered": 58
+}

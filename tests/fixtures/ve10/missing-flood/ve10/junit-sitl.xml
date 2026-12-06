@@ -1,0 +1,4 @@
+<testsuites><testsuite name="pytest" tests="2" failures="0">
+  <testcase name="test_proxied_commands_logged"></testcase>
+  <testcase name="test_flood_is_rate_limited_and_forwarded_requests_answered"/>
+</testsuite></testsuites>

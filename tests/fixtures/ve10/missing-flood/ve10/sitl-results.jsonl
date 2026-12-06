@@ -1,0 +1,2 @@
+{"nodeid": "tests/sitl/test_command_log.py::test_proxied_commands_logged", "outcome": "passed", "duration_s": 0.77}
+{"nodeid": "tests/sitl/test_flood.py::test_flood_is_rate_limited_and_forwarded_requests_answered", "outcome": "passed", "duration_s": 7.01}

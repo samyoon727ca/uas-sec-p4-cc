@@ -1,0 +1,27 @@
+{
+  "forwarded": {
+    "COMMAND_LONG": 1,
+    "PARAM_REQUEST_READ": 60
+  },
+  "dropped": {
+    "COMMAND_LONG": {
+      "command 519 not in allowlist": 3
+    },
+    "PARAM_REQUEST_READ": {
+      "rate_limited": 140
+    }
+  },
+  "peer_forwarded": {
+    "cc-local": 61
+  },
+  "peer_dropped": {
+    "cc-local": {
+      "command 519 not in allowlist": 3,
+      "rate_limited": 140
+    }
+  },
+  "downlink_relayed": 73,
+  "downlink_ignored": 0,
+  "downlink_send_failed": 0,
+  "local_peer": "cc-local"
+}

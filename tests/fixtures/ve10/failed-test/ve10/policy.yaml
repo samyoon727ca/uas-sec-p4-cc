@@ -1,0 +1,3 @@
+status: proposed
+rates:
+  default: {rate: 10, burst: 20}

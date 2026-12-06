@@ -35,10 +35,16 @@ in confusing ways.
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
+import subprocess
 import time
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections import defaultdict
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -48,8 +54,9 @@ import pytest
 os.environ["MAVLINK20"] = "1"
 
 from pymavlink import mavutil  # noqa: E402
+from pymavlink.dialects.v20 import common as mav2  # noqa: E402
 
-from cc_proxy.cmdlog import CommandLog  # noqa: E402
+from cc_proxy.cmdlog import CommandLog, format_timestamp  # noqa: E402
 from cc_proxy.policy import load_policy  # noqa: E402
 from cc_proxy.proxy import Proxy  # noqa: E402
 
@@ -67,6 +74,103 @@ REQUIRED = os.environ.get("CC_SITL_REQUIRED", "") not in ("", "0")
 HEARTBEAT_TIMEOUT = 120.0 if REQUIRED else 3.0
 PAIR_TIMEOUT = 15.0
 KEEPALIVE_PERIOD = 1.0  # well inside PX4's 3 s partner timeout
+
+_EVIDENCE_DIR = pytest.StashKey[Path]()
+
+
+class SitlEvidence:
+    """Record the selected SITL tests once their teardown reports are available."""
+
+    def __init__(self, directory: Path, nodeids: set[str]):
+        self.directory = directory
+        self.nodeids = nodeids
+        self.results: dict[str, pytest.TestReport] = {}
+        self.run = {
+            "started_at": format_timestamp(datetime.now(timezone.utc)),
+            "commit": os.environ.get("GITHUB_SHA") or subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=POLICY_PATH.parent, text=True
+            ).strip(),
+            "pymavlink_version": version("pymavlink"),
+        }
+        for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
+            if key in os.environ:
+                self.run[key.lower()] = os.environ[key]
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        if report.nodeid not in self.nodeids or (report.when != "call" and report.passed):
+            return
+        previous = self.results.get(report.nodeid)
+        if previous is None or not previous.failed:
+            self.results[report.nodeid] = report
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_sessionfinish(self) -> None:
+        with (self.directory / "sitl-results.jsonl").open("w", encoding="utf-8") as output:
+            for report in self.results.values():
+                json.dump({
+                    "nodeid": report.nodeid,
+                    "outcome": report.outcome,
+                    "duration_s": report.duration,
+                }, output)
+                output.write("\n")
+        self.run["ended_at"] = format_timestamp(datetime.now(timezone.utc))
+        (self.directory / "run.json").write_text(
+            json.dumps(self.run, indent=2) + "\n", encoding="utf-8"
+        )
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    directory = os.environ.get("CC_EVIDENCE_DIR")
+    if not directory or session.config.option.collectonly:
+        return
+    nodeids = {item.nodeid for item in session.items if item.get_closest_marker("sitl")}
+    if not nodeids:
+        return
+    evidence_dir = Path(directory).resolve()
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    # A failed or partial rerun may never reach the proxy or flood fixtures.
+    for name in ("command-log.jsonl", "proxy-stats.json", "flood.json"):
+        (evidence_dir / name).unlink(missing_ok=True)
+    shutil.copyfile(POLICY_PATH, evidence_dir / "policy.yaml")
+    session.config.stash[_EVIDENCE_DIR] = evidence_dir
+    session.config.pluginmanager.register(SitlEvidence(evidence_dir, nodeids))
+
+
+@pytest.fixture(scope="session")
+def evidence_dir(request: pytest.FixtureRequest) -> Path | None:
+    return request.config.stash.get(_EVIDENCE_DIR, None)
+
+
+def _message_name(msgid: int | None) -> str:
+    if msgid is None:
+        return "unknown"
+    message = mav2.mavlink_map.get(msgid)
+    return message.msgname if message is not None else str(msgid)
+
+
+def _group_drops(
+    drops: Iterable[tuple[str, str, int]],
+) -> dict[str, dict[str, int]]:
+    grouped: dict[str, dict[str, int]] = defaultdict(dict)
+    for name, reason, count in drops:
+        grouped[name][reason] = count
+    return grouped
+
+
+def _write_proxy_evidence(directory: Path, proxy: Proxy, command_log_path: Path) -> None:
+    shutil.copy(command_log_path, directory / "command-log.jsonl")
+    stats = proxy.stats()
+    data = asdict(stats)
+    data["forwarded"] = {_message_name(msgid): count for msgid, count in stats.forwarded.items()}
+    data["dropped"] = _group_drops(
+        (_message_name(msgid), reason, count) for (msgid, reason), count in stats.dropped.items()
+    )
+    data["peer_dropped"] = _group_drops(
+        (peer, reason, count) for (peer, reason), count in stats.peer_dropped.items()
+    )
+    (directory / "proxy-stats.json").write_text(
+        json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
 
 
 def _is_signed(frame: bytes) -> bool:
@@ -193,7 +297,7 @@ def forward_tap() -> ForwardTap:
 
 
 @pytest.fixture(scope="session")
-def proxy(direct, fc_address, command_log_path, forward_tap):
+def proxy(direct, fc_address, command_log_path, forward_tap, evidence_dir):
     """In-process proxy on an ephemeral local port, forwarding to PX4's offboard link."""
     with CommandLog(command_log_path) as command_log:
         p = Proxy(load_policy(POLICY_PATH), (SITL_HOST, 0), fc_address,
@@ -203,6 +307,8 @@ def proxy(direct, fc_address, command_log_path, forward_tap):
             yield p
         finally:
             p.stop()
+    if evidence_dir is not None:
+        _write_proxy_evidence(evidence_dir, p, command_log_path)
     assert p.error is None, f"proxy loop failed: {p.error!r}"
 
 
