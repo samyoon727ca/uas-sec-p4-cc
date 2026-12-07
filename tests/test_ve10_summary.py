@@ -37,6 +37,7 @@ def test_all_pass_summary():
     assert "test_flood_is_rate_limited_and_forwarded_requests_answered` | passed" in result.stdout
     assert "Sent 200 frames in 4.000 s" in result.stdout
     assert "Forwarded 60 against a bound of 65.000" in result.stdout
+    assert "within the bound" in result.stdout
     assert "Rate limited 140 frames" in result.stdout
     assert "PX4 answered 58 of 60 forwarded requests" in result.stdout
     assert "1 `forward` lines" in result.stdout
@@ -76,7 +77,32 @@ def test_skipped_test_fails(tmp_path):
     assert f"| `{COMMAND_LOG_TEST}` | skipped |" in result.stdout
 
 
-def run_sitl_case(tmp_path, source, *, capture=True):
+def test_flood_above_bound_fails(tmp_path):
+    artifact = shutil.copytree(FIXTURES / "all-pass", tmp_path / "artifact")
+    flood_path = artifact / "ve10" / "flood.json"
+    flood = json.loads(flood_path.read_text(encoding="utf-8"))
+    flood["forwarded"] = 66
+    flood_path.write_text(json.dumps(flood), encoding="utf-8")
+
+    result = run_summary(artifact)
+    assert result.returncode == 1
+    assert "Forwarded 66 against a bound of 65.000" in result.stdout
+    assert "EXCEEDS the bound" in result.stdout
+
+
+def test_forward_line_without_peer_fails(tmp_path):
+    artifact = shutil.copytree(FIXTURES / "all-pass", tmp_path / "artifact")
+    log = artifact / "ve10" / "command-log.jsonl"
+    entries = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    del entries[0]["peer"]
+    log.write_text("".join(json.dumps(entry) + "\n" for entry in entries), encoding="utf-8")
+
+    result = run_summary(artifact)
+    assert result.returncode == 1
+    assert "Line 1 missing peer" in result.stdout
+
+
+def run_sitl_case(tmp_path, source, *, capture=True, env_overrides=None, extra_args=()):
     sitl = tmp_path / "tests" / "sitl"
     sitl.mkdir(parents=True)
     shutil.copyfile(ROOT / "tests" / "sitl" / "conftest.py", sitl / "conftest.py")
@@ -86,7 +112,14 @@ def run_sitl_case(tmp_path, source, *, capture=True):
 
     evidence = tmp_path / "results" / "ve10"
     env = {**os.environ, "GITHUB_SHA": COMMIT, "GITHUB_RUN_ID": "12345", "GITHUB_RUN_ATTEMPT": "2"}
-    args = [sys.executable, "-m", "pytest", "-m", "sitl", "-q", "-p", "no:cacheprovider"]
+    env.pop("GITHUB_EVENT_PATH", None)
+    for key, value in (env_overrides or {}).items():
+        if value is None:
+            env.pop(key, None)
+        else:
+            env[key] = value
+    args = [sys.executable, "-m", "pytest", "-m", "sitl", "-q", "-p", "no:cacheprovider",
+            *extra_args]
     if capture:
         env["CC_EVIDENCE_DIR"] = "results/ve10"
         args += ["--junitxml", "results/ve10/junit-sitl.xml"]
@@ -216,3 +249,46 @@ def test_sitl_evidence_captures_real_loopback_proxy(tmp_path):
     assert stats["peer_forwarded"] == {"cc-local": 1}
     assert stats["peer_dropped"] == {"cc-local": {drop_reason: 1}}
     assert stats["local_peer"] == "cc-local"
+
+
+def test_sitl_results_mark_unrun_tests(tmp_path):
+    result, evidence = run_sitl_case(tmp_path, """
+        import pytest
+
+        pytestmark = pytest.mark.sitl
+
+        def test_a_fails():
+            assert False
+
+        def test_b_never_runs():
+            pass
+        """, extra_args=("-x",))
+    assert result.returncode == 1, result.stdout + result.stderr
+    rows = [json.loads(line) for line in
+            (evidence / "sitl-results.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert {row["nodeid"].split("::")[-1]: row["outcome"] for row in rows} == {
+        "test_a_fails": "failed",
+        "test_b_never_runs": "not_run",
+    }
+
+
+def test_run_commit_without_github_sha_or_git(tmp_path):
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"pull_request": {"head": {"sha": "f" * 40}}}), encoding="utf-8")
+    result, evidence = run_sitl_case(tmp_path, """
+        import pytest
+
+        pytestmark = pytest.mark.sitl
+
+        def test_pass():
+            pass
+        """, env_overrides={
+            "GITHUB_SHA": None,
+            "GITHUB_EVENT_PATH": str(event),
+            # No git on PATH, as in a container without it.
+            "PATH": str(tmp_path / "no-bin"),
+        })
+    assert result.returncode == 0, result.stdout + result.stderr
+    run = json.loads((evidence / "run.json").read_text(encoding="utf-8"))
+    assert run["commit"] == "unknown"
+    assert run["pr_head_commit"] == "f" * 40

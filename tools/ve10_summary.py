@@ -21,7 +21,7 @@ def read_jsonl(path: Path) -> list[dict]:
         return [json.loads(line) for line in source]
 
 
-def command_log_summary(entries: list[dict]) -> list[str]:
+def command_log_summary(entries: list[dict]) -> tuple[list[str], bool]:
     forwards = 0
     drops = 0
     missing = []
@@ -41,7 +41,7 @@ def command_log_summary(entries: list[dict]) -> list[str]:
         f"- {drops} `drop` lines",
         f"- All forward lines have `ts` and `peer`? {'No' if missing else 'Yes'}",
         *missing,
-    ]
+    ], not missing
 
 
 def summarize(artifact_dir: Path) -> tuple[str, bool]:
@@ -70,6 +70,10 @@ def summarize(artifact_dir: Path) -> tuple[str, bool]:
         "| Item | Value |",
         "| --- | --- |",
         f"| Commit | `{run['commit']}` |",
+    ]
+    if "pr_head_commit" in run:
+        lines.append(f"| PR head commit | `{run['pr_head_commit']}` |")
+    lines += [
         f"| GitHub run ID | {run.get('github_run_id', 'local run')} |",
     ]
     if "github_run_attempt" in run:
@@ -93,6 +97,8 @@ def summarize(artifact_dir: Path) -> tuple[str, bool]:
         lines.append(f"| `{nodeid}` | {test['outcome']} | {test['duration_s']:.3f} |")
     if not tests:
         lines += ["", "No SITL test outcomes were recorded."]
+    log_lines, log_complete = command_log_summary(command_log)
+    within_bound = flood["forwarded"] <= flood["bound"]
     lines += [
         "",
         "## Flood",
@@ -102,13 +108,19 @@ def summarize(artifact_dir: Path) -> tuple[str, bool]:
         f"- Configured rate of {flood['rate']:g} messages/s with a burst of {flood['burst']}",
         f"- Sent {flood['frames_sent']} frames in {flood['duration_s']:.3f} s",
         f"- Forwarded {flood['forwarded']} against a bound of {flood['bound']:.3f} "
-        f"(`rate * (duration + {flood['timing_allowance_s']:g} s) + burst`)",
+        f"(`rate * (duration + {flood['timing_allowance_s']:g} s) + burst`): "
+        f"{'within' if within_bound else 'EXCEEDS'} the bound",
         f"- Rate limited {flood['rate_limited']} frames",
         f"- PX4 answered {flood['requests_answered']} of {flood['forwarded']} forwarded requests",
         "",
-        *command_log_summary(command_log),
+        *log_lines,
     ]
-    passed = bool(tests) and all(test["outcome"] == "passed" for test in tests)
+    passed = (
+        bool(tests)
+        and all(test["outcome"] == "passed" for test in tests)
+        and within_bound
+        and log_complete
+    )
     return "\n".join(lines) + "\n", passed
 
 

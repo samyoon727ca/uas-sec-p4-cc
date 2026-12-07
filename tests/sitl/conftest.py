@@ -78,6 +78,36 @@ KEEPALIVE_PERIOD = 1.0  # well inside PX4's 3 s partner timeout
 _EVIDENCE_DIR = pytest.StashKey[Path]()
 
 
+def _commit() -> str:
+    """The commit under test: ``GITHUB_SHA``, else the checkout's HEAD, else "unknown".
+
+    On ``pull_request`` events ``GITHUB_SHA`` is the temporary merge commit; see
+    :func:`_pull_request_head`.
+    """
+    if os.environ.get("GITHUB_SHA"):
+        return os.environ["GITHUB_SHA"]
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=POLICY_PATH.parent, text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip() or "unknown"
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def _pull_request_head() -> str | None:
+    """The PR head commit from the GitHub event payload, on ``pull_request`` events."""
+    event_path = os.environ.get("GITHUB_EVENT_PATH")
+    if not event_path:
+        return None
+    try:
+        event = json.loads(Path(event_path).read_text(encoding="utf-8"))
+        head = event["pull_request"]["head"]["sha"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return head if isinstance(head, str) else None
+
+
 class SitlEvidence:
     """Record the selected SITL tests once their teardown reports are available."""
 
@@ -87,11 +117,12 @@ class SitlEvidence:
         self.results: dict[str, pytest.TestReport] = {}
         self.run = {
             "started_at": format_timestamp(datetime.now(timezone.utc)),
-            "commit": os.environ.get("GITHUB_SHA") or subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=POLICY_PATH.parent, text=True
-            ).strip(),
+            "commit": _commit(),
             "pymavlink_version": version("pymavlink"),
         }
+        head_commit = _pull_request_head()
+        if head_commit:
+            self.run["pr_head_commit"] = head_commit
         for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
             if key in os.environ:
                 self.run[key.lower()] = os.environ[key]
@@ -112,6 +143,10 @@ class SitlEvidence:
                     "outcome": report.outcome,
                     "duration_s": report.duration,
                 }, output)
+                output.write("\n")
+            # Selected tests an interrupted session (-x, --maxfail, Ctrl-C) never ran.
+            for nodeid in sorted(self.nodeids - self.results.keys()):
+                json.dump({"nodeid": nodeid, "outcome": "not_run", "duration_s": 0.0}, output)
                 output.write("\n")
         self.run["ended_at"] = format_timestamp(datetime.now(timezone.utc))
         (self.directory / "run.json").write_text(
