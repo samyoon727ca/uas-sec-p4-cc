@@ -1,0 +1,4 @@
+<testsuites><testsuite name="pytest" tests="2" failures="1">
+  <testcase name="test_proxied_commands_logged"><failure message="missing timestamp and peer"/></testcase>
+  <testcase name="test_flood_is_rate_limited_and_forwarded_requests_answered"/>
+</testsuite></testsuites>

@@ -1,0 +1,2 @@
+px4_tag: v1.18.0-rc2
+px4_commit: 6d1773f4c1ca7d218074ea71a26f05abd46e2bf1
