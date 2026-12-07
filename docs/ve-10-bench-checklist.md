@@ -1,28 +1,70 @@
 # VE-10 bench checklist
 
-This walkthrough verifies the VE-10 bench checks for the MAVLink allowlist (SR-011), per-peer rate limits (SR-012) and command logging (SR-013) on PX4 v1.18.0-rc2, QGroundControl v5.1.5 and pymavlink 2.4.50. Use the P1 layout with a Linux GCS laptop, an ARM64 Linux companion computer (CC) and a Pixhawk-class flight controller (FC). The reference wiring below uses a Pixhawk 6X TELEM2 port. Record the actual CC and FC board revisions in Step 1.
+This walkthrough verifies the VE-10 bench checks for the MAVLink allowlist (SR-011), per-peer rate limits (SR-012) and command logging (SR-013) on PX4 v1.18.0-rc2, QGroundControl v5.1.5 and pymavlink 2.4.50. Use the P1 hosts, a Linux GCS laptop, an ARM64 Linux companion computer (CC) and a Pixhawk-class flight controller (FC), with an isolated wired GCS-to-CC underlay in place of P1's radio datalink. The reference wiring below uses a Pixhawk 6X TELEM2 port. Record the actual CC and FC board revisions in Step 1.
 
 ## Prerequisites
 
-- Use a dedicated, already commissioned bench FC with PX4 v1.18.0-rc2, system/component `1/1`, an empty mission and no history of MAVLink signing key provisioning. The USB maintenance link and the MAVLink 2 TELEM2 link must already work. For the reference PX4 configuration, use `MAV_SYS_ID=1`, `MAV_PROTO_VER=2`, `MAV_1_CONFIG=102` (TELEM2), `MAV_1_MODE=2` (Onboard), `SER_TEL2_BAUD=921600` and `UXRCE_DDS_CFG=0`. Leave unused MAVLink instances disabled. The vehicle must be ready to arm in Stabilized mode with its normal preflight checks and safety switch. Set up a bench-valid, synthetic takeoff-and-waypoint plan locally in QGC while disconnected. Use fictional lab coordinates supported by the bench GNSS setup and takeoff/waypoint relative altitudes of 10 m.
+- Use a dedicated, already commissioned bench FC with PX4 v1.18.0-rc2, system/component `1/1`, an empty mission and no history of MAVLink signing key provisioning. The USB maintenance link and the MAVLink 2 TELEM2 link must already work. For the reference PX4 configuration, use `MAV_SYS_ID=1`, `MAV_PROTO_VER=2`, `MAV_1_CONFIG=102` (TELEM2), `MAV_1_MODE=2` (Onboard), `SER_TEL2_BAUD=921600` and `UXRCE_DDS_CFG=0`. Leave unused MAVLink instances disabled. No RC transmitter or receiver is used, so set `COM_RC_IN_MODE=1` (MAVLink manual control only) and use the QGC virtual joystick in Step 6. The vehicle must be ready to arm in Stabilized mode with its normal preflight checks and safety switch. Set up a bench-valid, synthetic takeoff-and-waypoint plan locally in QGC while disconnected. Use fictional lab coordinates supported by the bench GNSS setup and takeoff/waypoint relative altitudes of 10 m.
 - Use a USB data cable for the FC maintenance shell, a bench power supply and the TELEM2-to-CC UART cable. Verify the pinout and logic levels against both board revisions. Connect ground, cross TX to RX and RX to TX and use the board's required flow-control wiring. Power the boards separately. The reference CC UART device is `/dev/ttyAMA0`. Substitute the actual device if different and give the operator access to it. Keep the PX4 source checkout at v1.18.0-rc2 at `~/PX4-Autopilot` on the USB maintenance host for its `Tools/mavlink_shell.py`.
-- Use the same checkout of this repo on the CC and GCS. Install the tools below from the repo root on each Ubuntu host. On the x86-64 GCS, place the executable QGroundControl **v5.1.5** AppImage at `~/Applications/QGroundControl-x86_64.AppImage` for Step 6. Use a fresh bench login with no QGC parameter cache so the connection triggers a full download. Verify `mavlink-routerd --version` on the CC reports upstream **v4** before using the router commands. The maintenance host can be the GCS with QGC closed for USB steps.
+- Use the same checkout of this repo on the CC and GCS. Do all downloads and installs before the run, while the hosts still have their normal network, then disconnect that network. Install the tools below from the repo root on each Ubuntu host. Use a fresh bench login on the GCS with no QGC parameter cache so the connection triggers a full download. The maintenance host can be the GCS with QGC closed for USB steps.
 
   ```sh
-  sudo apt-get install python3-venv wireguard-tools iproute2 jq tcpdump
+  sudo apt-get install python3-venv wireguard-tools iproute2 jq tcpdump rfkill
   python3 -m venv .venv
   .venv/bin/pip install -e . 'pymavlink==2.4.50' 'pyserial==3.5'
   .venv/bin/python -m pip show pymavlink
   ```
 
-- Have the isolated P1 bench network and its owner-provisioned WireGuard and ingress rules ready. The CC is `10.8.0.1` on `wg0` (underlay UDP `51820`). The CC's GCS peer AllowedIPs are `10.8.0.2/32`. The GCS uses `10.8.0.2` on `wg0` and routes `10.8.0.1` to the CC peer through that tunnel. Reserve the unused `10.8.0.99` for Step 7. The radio-side ingress rules must restrict access to the WireGuard listener. Leave the peer and its AllowedIPs in place throughout. On each host, bring up the pre-provisioned interface if it is down.
+- On the CC, build and install mavlink-router from its upstream `v4` tag (Ubuntu does not package it). `--version` must report `v4`. Step 1 records the built commit.
+
+  ```sh
+  sudo apt-get install git meson ninja-build pkg-config gcc g++ systemd \
+    $(apt-cache show systemd-dev >/dev/null 2>&1 && echo systemd-dev)
+  git clone --branch v4 --depth 1 --recurse-submodules --shallow-submodules \
+    https://github.com/mavlink-router/mavlink-router.git ~/mavlink-router
+  meson setup ~/mavlink-router/build ~/mavlink-router
+  ninja -C ~/mavlink-router/build
+  sudo ninja -C ~/mavlink-router/build install
+  git -C ~/mavlink-router rev-parse HEAD
+  mavlink-routerd --version
+  ```
+
+- On the x86-64 GCS, download the QGroundControl **v5.1.5** AppImage from the upstream release. Compare the printed SHA-256 with the digest GitHub shows for this asset on the v5.1.5 release page and stop if they differ. Ubuntu 24.04 and later name the FUSE 2 package `libfuse2t64`, older releases `libfuse2`.
+
+  ```sh
+  sudo apt-get install libfuse2t64 || sudo apt-get install libfuse2
+  mkdir -p ~/Applications
+  curl -fL -o ~/Applications/QGroundControl-x86_64.AppImage \
+    https://github.com/mavlink/qgroundcontrol/releases/download/v5.1.5/QGroundControl-x86_64.AppImage
+  sha256sum ~/Applications/QGroundControl-x86_64.AppImage
+  chmod +x ~/Applications/QGroundControl-x86_64.AppImage
+  ```
+
+- The bench replaces P1's radio datalink with an isolated wired underlay: one Ethernet cable directly from the GCS to the CC, with no switch and no other host on it. The P1 datalink radios stay unpowered and disconnected, and no step transmits RF (see Safety). Set the wired addresses below, substituting each host's wired interface name for `eth0`. Disconnect every other network on both hosts.
+
+  ```sh
+  # CC
+  CC_LAN=eth0
+  sudo ip address add 192.168.77.1/24 dev "$CC_LAN"
+  sudo ip link set "$CC_LAN" up
+  # GCS
+  GCS_LAN=eth0
+  sudo ip address add 192.168.77.2/24 dev "$GCS_LAN"
+  sudo ip link set "$GCS_LAN" up
+  ```
+
+- Have the owner-provisioned WireGuard interfaces and the CC's ingress rules for the WireGuard listener ready. The CC is `10.8.0.1` on `wg0` (underlay UDP `51820` on `192.168.77.1`). The CC's GCS peer AllowedIPs are `10.8.0.2/32`. The GCS uses `10.8.0.2` on `wg0`, has the CC as its only peer and routes `10.8.0.1` to it through the tunnel. Reserve the unused `10.8.0.99` for Step 7. Leave the peer and its AllowedIPs in place throughout. On each host, bring up the pre-provisioned interface if it is down. On the GCS, point the CC peer at the wired underlay (this sets only the peer's endpoint).
 
   ```sh
   sudo wg-quick up wg0
+  # GCS only
+  sudo wg set wg0 peer "$(sudo wg show wg0 peers)" endpoint 192.168.77.1:51820
   ```
 
+- Operate the CC from its local console or over SSH to `192.168.77.1`, never through `10.8.0.1`, so the tunnel carries only test traffic.
+
 - WireGuard private keys stay in the root-only tunnel configuration or existing credential store on each endpoint. Any deployed MAVLink signing key stays on the FC's SD card (`/mavlink/mavlink-signing-key.bin`) and in its provisioned stores on the GCS, CC and maintenance station. Use the dedicated, unprovisioned bench FC above for this unsigned check. Keep all keys out of `evidence/` and git. Use the individual `wg show` fields below for evidence and leave configuration files and dumps in place.
-- On each host, open the terminals needed for the steps and use Bash from the repo root. Check that the CC and GCS clocks agree in UTC. Set the same UTC run date in each terminal. Use a fresh date folder for the run and one fresh private scratch directory on the CC. Share the value of `BENCH` among the CC terminals for this run.
+- On each host, open the terminals needed for the steps and use Bash from the repo root. Check that the CC and GCS clocks agree in UTC. Set the same UTC run date in each terminal. Use a fresh date folder for the run and one fresh private scratch directory on the CC. Share the value of `BENCH` among the CC terminals for this run. In every terminal, including any opened later, also set `RUN_DATE` and `EVDIR` as below and `CC_LAN` (CC) or `GCS_LAN` (GCS) as above.
 
   ```sh
   umask 077
@@ -33,6 +75,13 @@ This walkthrough verifies the VE-10 bench checks for the MAVLink allowlist (SR-0
   # CC only, once per run
   BENCH=$(mktemp -d)
   printf '%s\n' "$BENCH"
+  ```
+
+- After the installs, turn off every radio on the GCS and CC (Wi-Fi, Bluetooth, WWAN) and check that each line of `rfkill list` shows `Soft blocked: yes`. Step 1 records the result. Leave them blocked until the run ends.
+
+  ```sh
+  sudo rfkill block all
+  rfkill list
   ```
 
 - Use the commands below in Step 1 to configure and start the CC UART bridge in its own terminal. Keep it running through Step 7. The UDP server listens at the exact `--fc` address and returns FC traffic from port `14580` to the source of the most recent proxy datagram. Leave the router's other endpoints and TCP server disabled.
@@ -57,13 +106,15 @@ This walkthrough verifies the VE-10 bench checks for the MAVLink allowlist (SR-0
     2>&1 | tee "$EVDIR/step1-router.log"
   ```
 
-- In the CC proxy terminal, define this launcher. Start a fresh instance when a step says `run_proxy`, wait for its `listening on` line in the named log, and stop it with Ctrl-C in that terminal when the step says to read counters. The foreground proxy writes the final counters on shutdown. Each instance appends to the same private command log.
+- In the CC proxy terminal, define this launcher. Start a fresh instance when a step says `run_proxy`, wait for its `listening on` line in the named log, and stop it with Ctrl-C in that terminal when the step says to read counters. The proxy handles Ctrl-C, writes its final counters and exits, and the function then writes its end marker. Each instance writes its own private command log, `$BENCH/<step>-commands.jsonl`, and brackets its log with UTC epoch start and end markers that Step 7 uses to check the command log.
 
   ```sh
   run_proxy() {
+    printf 'run_proxy start %s\n' "$(date -u +%s)" > "$EVDIR/$1-proxy.log"
     .venv/bin/cc-proxy --policy policy.yaml --listen 10.8.0.1:14550 \
-      --fc 127.0.0.1:14580 --command-log "$BENCH/commands.jsonl" -v \
-      > "$EVDIR/$1-proxy.log" 2>&1
+      --fc 127.0.0.1:14580 --command-log "$BENCH/$1-commands.jsonl" -v \
+      >> "$EVDIR/$1-proxy.log" 2>&1
+    printf 'run_proxy end %s\n' "$(date -u +%s)" >> "$EVDIR/$1-proxy.log"
   }
   ```
 
@@ -74,6 +125,8 @@ Save each file as `evidence/ve-10-bench/<YYYY-MM-DD>/stepN-<name>.<ext>`. Use th
 ## Safety
 
 Remove propellers for every step. Keep the FC disarmed except during the explicit arm/disarm action in Step 6. Keep the frame secured and a physical motor power cutoff within reach. Use the normal arming checks, keep the throttle at minimum and disarm immediately after observing the armed state. Cut motor power if disarm fails.
+
+Nothing on the bench transmits RF. The P1 datalink radios, any telemetry radio on the FC and any RC transmitter or receiver stay unpowered and disconnected for the whole run. Wi-Fi, Bluetooth and WWAN on the GCS and CC stay blocked with `rfkill`. The only GCS-to-CC link is the wired underlay, and the GNSS receiver only receives. If a radio is found powered, power the bench down and record **blocked**.
 
 No step burns fuses or erases anything. Step 6 stores only the synthetic mission on the empty bench FC and never starts it. The `SETUP_SIGNING` probe carries a synthetic all-zero field and runs only on the dedicated FC that has never held a signing key. Stop if the FC has a signing key or its provisioning history is unknown.
 
@@ -88,7 +141,9 @@ No step burns fuses or erases anything. Step 6 stores only the synthetic mission
      sha256sum policy.yaml
      sed -n '/^status:/p; /^  - name: gcs-primary$/,+1p' policy.yaml
      mavlink-routerd --version
-     ip -4 -br address show wg0
+     git -C ~/mavlink-router rev-parse HEAD
+     rfkill list
+     ip -4 -br address show "$CC_LAN" wg0
      sudo wg show wg0 allowed-ips | awk '{$1="(peer)"; print}'
    } | tee "$EVDIR/step1-policy-and-peer.log"
    ```
@@ -96,17 +151,23 @@ No step burns fuses or erases anything. Step 6 stores only the synthetic mission
 3. On the GCS, check that the route picks `wg0` with source `10.8.0.2`.
 
    ```sh
-   ip -4 route get 10.8.0.1 | tee "$EVDIR/step1-gcs-route.log"
+   {
+     ip -4 route get 10.8.0.1
+     ip -4 -br address show "$GCS_LAN" wg0
+     sudo wg show wg0 endpoints | awk '{$1="(peer)"; print}'
+     rfkill list
+     sha256sum ~/Applications/QGroundControl-x86_64.AppImage
+   } | tee "$EVDIR/step1-gcs-route.log"
    ```
 
 4. On the CC, run `run_proxy step1`. In another CC terminal run `ss -lun | tee -a "$EVDIR/step1-policy-and-peer.log"` and verify `10.8.0.1:14550` and `127.0.0.1:14580` are listening. Stop the proxy with Ctrl-C.
 
-**Expected result:** The UART bridge opens at `921600`, both UDP listeners are at the stated addresses, and the CC peer's AllowedIPs match the `gcs-primary` policy entry. The log records the checkout, policy `status` and SHA-256. A `proposed` status permits a bench walkthrough and blocks final VE-10 sign-off under the Pass rule.
+**Expected result:** The UART bridge opens at `921600`, both UDP listeners are at the stated addresses, and the CC peer's AllowedIPs match the `gcs-primary` policy entry. The router reports `v4`, the GCS peer endpoint is `192.168.77.1:51820`, the GCS route to `10.8.0.1` uses `wg0`, every `rfkill` entry on both hosts is soft blocked and the AppImage SHA-256 matches the release digest. A powered radio or an unblocked `rfkill` entry is **blocked**. The log records the checkout, policy `status` and SHA-256. A `proposed` status permits a bench walkthrough and blocks final VE-10 sign-off under the Pass rule.
 
 - **Photo capture point:** The FC and CC wiring and the propeller-free bench. Save as `step1-wiring.png`.
 - **Log capture point:** The router startup output and serial/UDP endpoints. Save as `step1-router.log`.
 - **Log capture point:** The metadata, UDP listeners and redacted CC AllowedIPs, with the CC and FC board revisions. Save as `step1-policy-and-peer.log`.
-- **Log capture point:** The GCS route to the CC tunnel address. Save as `step1-gcs-route.log`.
+- **Log capture point:** The GCS route to the CC tunnel address, underlay endpoint, radio state and QGC AppImage SHA-256. Save as `step1-gcs-route.log`.
 - **Log capture point:** The proxy startup and shutdown counters. Save as `step1-proxy.log`.
 
 ## Step 2: Observe a direct USB shell response
@@ -143,7 +204,7 @@ No step burns fuses or erases anything. Step 6 stores only the synthetic mission
 
 3. On the USB shell, run `listener radio_status` again and compare `rxerrors` and `fix` across instances with the sender's `rxerrors` and `fixed`. A topic reported as never published also shows no report. End the USB recording. Stop `tcpdump` and then the proxy with Ctrl-C and read the proxy counters.
 
-**Expected result:** Each of `SERIAL_CONTROL`, `FILE_TRANSFER_PROTOCOL`, `SETUP_SIGNING`, `RADIO_STATUS`, `ADSB_VEHICLE` and `COLLISION` has one `excluded message … (SR-011)` drop and zero forwards, with all six drops attributed to `gcs-primary`. The loopback capture sees only the sender's one allowed GCS heartbeat (21 UDP payload bytes) and reports zero packets dropped by the kernel. The sender observes one or more FC heartbeats, zero signed heartbeats, zero shell replies, zero FTP ListDirectory ACK/NAK replies and no ADS-B echo with the probe ICAO address. The USB listener shows no probe radio marker. The signing probe checks filtering and that FC heartbeats remain unsigned. `COLLISION` has no PX4 v1.18.0-rc2 receive handler and is checked at egress only. If an exclusion is forwarded or produces a reaction, record **fail** with the evidence and do not retry.
+**Expected result:** Each of `SERIAL_CONTROL`, `FILE_TRANSFER_PROTOCOL`, `SETUP_SIGNING`, `RADIO_STATUS`, `ADSB_VEHICLE` and `COLLISION` has one `excluded message … (SR-011)` drop and zero forwards, with all six drops attributed to `gcs-primary`. The loopback capture sees only the sender's one allowed GCS heartbeat (21 UDP payload bytes) and reports zero packets dropped by the kernel. The sender observes one or more FC heartbeats, zero shell replies, zero FTP ListDirectory ACK/NAK replies and no ADS-B echo with the probe ICAO address. The USB listener shows no probe radio marker. `SETUP_SIGNING` and `COLLISION` are verified at egress only: the proxy drop and the loopback capture show they never reach the UART bridge. There is no FC-side check for either. `COLLISION` has no PX4 v1.18.0-rc2 receive handler. The probe's all-zero `SETUP_SIGNING` would leave the never-provisioned FC's heartbeats unsigned even if PX4 received and handled it. So the sender's `signed_fc_heartbeats` count is informational and does not show FC receipt or handling. Record "SETUP_SIGNING FC-side: not verified, egress only" in the step notes. If an exclusion is forwarded or produces a reaction, record **fail** with the evidence and do not retry.
 
 - **Log capture point:** The six transmitted probes and five-second observation summary. Save as `step3-sender.log`.
 - **Log capture point:** The CC loopback egress capture and its packet summary. Save as `step3-egress.log`.
@@ -198,14 +259,14 @@ No step burns fuses or erases anything. Step 6 stores only the synthetic mission
    "$HOME/Applications/QGroundControl-x86_64.AppImage"
    ```
 
-2. In **Application Settings → General → AutoConnect** disable automatic links, including UDP and Pixhawk. In **Application Settings → Comm Links → Add**, name the link `VE-10 WG`, select **UDP**, set **Listening Port** to `14550`, add server address `10.8.0.1:14550`, save, select `VE-10 WG` and click **Connect**. Capture the QGC version and link settings.
+2. In **Application Settings → General → AutoConnect** disable automatic links, including UDP and Pixhawk. In **Application Settings → Fly View**, enable **Virtual Joystick** so QGC supplies the manual control input that `COM_RC_IN_MODE=1` expects. In **Application Settings → Comm Links → Add**, name the link `VE-10 WG`, select **UDP**, set **Listening Port** to `14550`, add server address `10.8.0.1:14550`, save, select `VE-10 WG` and click **Connect**. Capture the QGC version and link settings.
 3. Wait for the vehicle to connect and the initial parameter download to complete. Open **Vehicle Setup → Parameters** and verify it shows the FC's parameter groups and values with no incomplete-download warning.
 4. In **Plan**, open the synthetic bench plan and click **Upload**. Wait for the upload to finish. Use **Plan → File → Download** to download the plan from the vehicle. Verify the downloaded takeoff and waypoint match the uploaded item count, coordinates and relative altitudes. Keep the FC disarmed and leave the plan stored.
 5. In **Fly**, use the flight mode selector to change from the current mode to **Stabilized**. Start in another available disarmed mode, such as **Altitude**, if the FC was already in Stabilized. Verify the mode label changes and the FC is still disarmed.
 6. Verify **props off**, normal arming checks clear and throttle at minimum. In **Fly**, use the vehicle status menu to select **Arm** and confirm with the slider if prompted. Observe **Armed**, capture the state and immediately select **Disarm** and confirm. Verify **Disarmed**. Stop the run and cut motor power if disarm fails.
-7. Disconnect `VE-10 WG` in **Comm Links**, then stop the proxy with Ctrl-C. Review its `not in allowlist` and SR-011 drops against the operation that was active. Use the command ID and name in the CC command log to identify command drops. Record any required message or command that was blocked as an **allowlist gap**, with its name, affected operation and proxy reason. For any allowlist drop during a successful operation, record the dropped name and the observed completion or fallback in the step notes.
+7. Disconnect `VE-10 WG` in **Comm Links**, then stop the proxy with Ctrl-C. Review its `not in allowlist` and SR-011 drops against the operation that was active. Use the command ID and name in `$BENCH/step6-commands.jsonl` to identify command drops. Record any required message or command that was blocked as an **allowlist gap**, with its name, affected operation and proxy reason. For any allowlist drop during a successful operation, record the dropped name and the observed completion or fallback in the step notes.
 
-**Expected result:** QGC connects through `VE-10 WG`, completes the full parameter download, uploads and downloads the matching mission, switches to Stabilized and arms and disarms. The proxy shows no `not in allowlist` or SR-011 drop for traffic needed by any of these operations. A needed message or command dropped by policy is a **fail** with the gap recorded by name.
+**Expected result:** QGC connects through `VE-10 WG`, completes the full parameter download, uploads and downloads the matching mission, switches to Stabilized and arms and disarms. The proxy forwards at least two `MAV_CMD_COMPONENT_ARM_DISARM` commands, which Step 7 checks in the command log. The proxy shows no `not in allowlist` or SR-011 drop for traffic needed by any of these operations. A needed message or command dropped by policy is a **fail** with the gap recorded by name.
 
 - **Screenshot capture point:** The QGC About/version screen. Save as `step6-version.png`.
 - **Screenshot capture point:** The `VE-10 WG` UDP endpoint and listening port. Save as `step6-link.png`.
@@ -219,16 +280,23 @@ No step burns fuses or erases anything. Step 6 stores only the synthetic mission
 
 ## Step 7: Verify WireGuard source enforcement and command attribution
 
-1. Keep QGC disconnected. On the CC run `run_proxy step7`. In another terminal on the CC, capture encrypted WireGuard data packets arriving on the underlay (WireGuard transport data has message type 4). In a third CC terminal, capture decrypted traffic destined for the proxy.
+1. Keep QGC closed. On the CC run `run_proxy step7`. Start the four captures below, each in its own terminal, before the GCS sends. The outer captures print encrypted WireGuard transport data packets (message type 4, keepalives excluded) in hex. In each hex dump the `0x0020:` line holds bytes 32 to 47 of the IP packet: the receiver index, the per-packet counter and the first ciphertext bytes. That line is unique per packet and is identical at both ends of the wired underlay.
 
    ```sh
-   # CC underlay terminal
-   sudo env TZ=UTC tcpdump -Q in -l -tttt -ni any \
+   # CC terminal: encrypted packets arriving on the wired underlay
+   sudo env TZ=UTC tcpdump -Q in -l -tttt -x -ni "$CC_LAN" \
      'udp dst port 51820 and udp[8:4] = 0x04000000 and udp[4:2] > 40' \
      2>&1 | tee -i "$EVDIR/step7-wireguard-outer.log"
-   # CC wg0 terminal
+   # CC terminal: decrypted datagrams for the proxy
    sudo env TZ=UTC tcpdump -l -tttt -ni wg0 'udp dst port 14550' \
      2>&1 | tee -i "$EVDIR/step7-wireguard-inner.log"
+   # GCS terminal: encrypted packets leaving on the wired underlay
+   sudo env TZ=UTC tcpdump -Q out -l -tttt -x -ni "$GCS_LAN" \
+     'udp dst port 51820 and udp[8:4] = 0x04000000 and udp[4:2] > 40' \
+     2>&1 | tee -i "$EVDIR/step7-gcs-outer.log"
+   # GCS terminal: every plaintext packet entering the tunnel towards the CC
+   sudo env TZ=UTC tcpdump -Q out -l -tttt -ni wg0 'dst host 10.8.0.1' \
+     2>&1 | tee -i "$EVDIR/step7-gcs-inner.log"
    ```
 
 2. On the CC, record the peer's redacted WireGuard state before the GCS sends.
@@ -244,50 +312,88 @@ No step burns fuses or erases anything. Step 6 stores only the synthetic mission
    wg_state | tee "$EVDIR/step7-wireguard.log"
    ```
 
-3. On the GCS, send one accepted control, send the identical command type from `10.8.0.99` through `wg0`, then send another accepted control. Run the block below as written. The subshell's exit trap removes only the temporary `10.8.0.99/32` address it adds. The expected rejection is a logged send followed by an ACK timeout.
+3. On the GCS, run the block below as written. It sends a `COLLISION` pre-control from `10.8.0.2`, then the approved command from the out-of-range `10.8.0.99` through `wg0`, then the approved command from `10.8.0.2` as the post-control. The pre-control is dropped by policy, so the proxy has no downlink address and the GCS sends nothing else into the tunnel while the out-of-range probe is in flight. The expected rejection is a logged send followed by an ACK timeout. The temporary `10.8.0.99/32` address is removed before the post-control, and the exit trap removes it if the block stops early.
 
    ```sh
    set -o pipefail
    (
      set -e
-     sender() {
-       .venv/bin/python tools/ve10_bench.py --target 10.8.0.1:14550 --source "$1" approved
+     bench() {
+       .venv/bin/python tools/ve10_bench.py --target 10.8.0.1:14550 --source "$@"
      }
-     sender 10.8.0.2
+     bench 10.8.0.2 excluded --type COLLISION
+     sleep 2
      sudo ip address add 10.8.0.99/32 dev wg0
      trap 'sudo ip address del 10.8.0.99/32 dev wg0' EXIT
      ip -4 route get 10.8.0.1 from 10.8.0.99
-     if sender 10.8.0.99; then
+     if bench 10.8.0.99 approved; then
        echo 'FAIL: the out-of-range source received an accepted ACK'
        exit 1
      fi
-     sender 10.8.0.2
+     sudo ip address del 10.8.0.99/32 dev wg0
+     trap - EXIT
+     sleep 2
+     bench 10.8.0.2 approved
    ) 2>&1 | tee "$EVDIR/step7-sender.log"
    ```
 
-4. On the CC, run `wg_state | tee -a "$EVDIR/step7-wireguard.log"`, stop both packet captures and stop the proxy with Ctrl-C. Verify that the outer capture shows a transport packet arriving at the time of the negative send. Check that the `wg0` capture contains only the controls and that the proxy totals agree.
-5. Check all forwarded commands across the run, including QGC, for the UTC timestamp and peer binding. Capture the command log and the assertion output from the CC. Verify that the check exits successfully and prints `true`.
+4. On the CC, run `wg_state | tee -a "$EVDIR/step7-wireguard.log"`. Stop all four captures, then stop the proxy with Ctrl-C.
+5. Identify the out-of-range packet at the GCS. In `step7-gcs-inner.log` the first three packets must be, in order: `10.8.0.2` to `10.8.0.1.14550` `UDP, length 13` (pre-control), `10.8.0.99` to `10.8.0.1.14550` `UDP, length 44` (probe) and `10.8.0.2` to `10.8.0.1.14550` `UDP, length 44` (post-control), at the sender log's send times. In `step7-gcs-outer.log` the first three packets must be `UDP, length 80`, `112` and `112` at the same times. The second outer packet is the probe. Copy its `0x0020:` line into the step notes.
+6. Find the probe at the CC. Search `step7-wireguard-outer.log` for that exact `0x0020:` line, for example with `grep -F -B2 '<copied line>'`. It must appear exactly once, as an arriving `UDP, length 112` packet. In `step7-wireguard-inner.log` check that only the pre-control and post-control arrived, both from `10.8.0.2`.
+7. Check every command the proxy forwarded in Steps 1 and 3 to 7, including QGC's. For each proxy instance, the check takes the `COMMAND_LONG (76)` and `COMMAND_INT (75)` forwarded counts and the start and end markers from its proxy log. It requires the instance's command log to have exactly that many `forward` records. Each record must come from `10.8.0.2` with peer `gcs-primary` and a UTC `ts` inside the instance's run. Steps 1, 3 and 5 must have no forwards, Steps 4 and 7 exactly one `MAV_CMD_REQUEST_MESSAGE` each and Step 6 at least two `MAV_CMD_COMPONENT_ARM_DISARM`. Run it on the CC. It prints one line per step and finally `true`, and exits successfully only then.
 
    ```sh
-   cp "$BENCH/commands.jsonl" "$EVDIR/step7-commands.log"
    set -o pipefail
-   jq -es '
-     [.[] | select(.action == "forward")]
-     | length > 0 and all(.[]; .peer == "gcs-primary" and
-         (.ts | type == "string" and
-           test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$")))
-   ' "$EVDIR/step7-commands.log" | tee "$EVDIR/step7-command-check.log"
+   STEPS='step1 step3 step4 step5 step6 step7'
+   for s in $STEPS; do
+     jq -c --arg step "$s" '{step: $step} + .' "$BENCH/$s-commands.jsonl"
+   done > "$EVDIR/step7-commands.log"
+   for s in $STEPS; do
+     awk -v step="$s" '
+       /^run_proxy start [0-9]+$/ { start = $3 }
+       /^run_proxy end [0-9]+$/ { end = $3 }
+       /^uplink forwarded:$/ { f = 1; seen = 1; next }
+       /^uplink dropped:$/ { f = 0 }
+       f && /^  COMMAND_(LONG \(76\)|INT \(75\)): [0-9]+$/ { n += $NF }
+       END {
+         if (seen && start != "" && end != "")
+           printf "{\"step\":\"%s\",\"start\":%d,\"end\":%d,\"forwarded\":%d}\n", step, start, end, n
+       }' "$EVDIR/$s-proxy.log"
+   done > "$BENCH/proxy-counts.jsonl"
+   jq -nce --slurpfile counts "$BENCH/proxy-counts.jsonl" \
+     --slurpfile log "$EVDIR/step7-commands.log" '
+     def ts_in($c):
+       (.ts | type == "string")
+       and (.ts | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"))
+       and ((.ts | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) as $t
+            | $t >= $c.start and $t <= $c.end);
+     def named($f; $name): [$f[] | select(.command.name == $name)] | length;
+     [ $counts[] as $c
+       | [$log[] | select(.step == $c.step and .action == "forward")] as $f
+       | { step: $c.step, proxy_forwarded: $c.forwarded, log_forwarded: ($f | length),
+           ok: (($f | length) == $c.forwarded
+             and all($f[]; .peer == "gcs-primary"
+               and (.src | startswith("10.8.0.2:")) and ts_in($c))
+             and (if $c.step == "step6" then named($f; "MAV_CMD_COMPONENT_ARM_DISARM") >= 2
+                  elif $c.step == "step4" or $c.step == "step7"
+                  then ($f | length) == 1 and named($f; "MAV_CMD_REQUEST_MESSAGE") == 1
+                  else ($f | length) == 0 end)) } ]
+     | (.[], ([.[].step] == ["step1", "step3", "step4", "step5", "step6", "step7"]
+              and all(.[]; .ok)))
+   ' | tee "$EVDIR/step7-command-check.log"
    ```
 
-**Expected result:** The two allowed-IP controls are ACKed. The out-of-range `10.8.0.99` source sends one UDP datagram, the outer WireGuard capture shows it arriving, and the sender times out. The decrypted capture has exactly two uplink packets, both from `10.8.0.2`. The proxy has exactly two `COMMAND_LONG` forwards for `gcs-primary`, zero uplink drops (including `unknown_peer`), and no command log record from `10.8.0.99`. `wg show` confirms the live peer and unchanged `10.8.0.2/32` AllowedIPs. Every `forward` record has a UTC `ts` and peer `gcs-primary`. If the disallowed source reaches `wg0` or the proxy, record **fail** with the evidence and do not retry. If the outer arrival or either positive control is missing, record **blocked** with the evidence.
+**Expected result:** The pre-control is dropped as `excluded message COLLISION (SR-011)` for `gcs-primary`, and the post-control is ACKed with `MAV_RESULT_ACCEPTED`. The out-of-range `10.8.0.99` probe is sent once, leaves the GCS as one encrypted packet, arrives at the CC with the same `0x0020:` line, and the sender times out. The CC `wg0` capture has exactly two uplink packets, both from `10.8.0.2`. The proxy has exactly one `COMMAND_LONG` forward and one `COLLISION` drop for `gcs-primary`, no `unknown_peer` drop and no `step7` command log record from `10.8.0.99`. `wg show` confirms the live peer and unchanged `10.8.0.2/32` AllowedIPs. The command check prints `ok: true` for all six steps and ends with `true`. If the out-of-range source reaches `wg0` or the proxy, record **fail** with the evidence and do not retry. If the command check prints `false`, record **fail**. Record **blocked** with the evidence if the probe cannot be told apart: the GCS captures show any other packet between the pre-control and post-control, the packet order or lengths differ from action 5, or its `0x0020:` line is not found exactly once at the CC. Also record **blocked** if a control is missing or a proxy log lacks its counters or markers.
 
 - **Log capture point:** The WireGuard field values before and after the sends. Save as `step7-wireguard.log`.
-- **Log capture point:** The CC underlay metadata showing arrival of the WireGuard transport packets. Save as `step7-wireguard-outer.log`.
+- **Log capture point:** The CC underlay hex dump of the arriving WireGuard transport packets. Save as `step7-wireguard-outer.log`.
 - **Log capture point:** The two allowed datagrams on the CC WireGuard interface. Save as `step7-wireguard-inner.log`.
-- **Log capture point:** The allowed sends and ACKs, the out-of-range route and the rejected send and timeout. Save as `step7-sender.log`.
+- **Log capture point:** The GCS underlay hex dump of the departing WireGuard transport packets. Save as `step7-gcs-outer.log`.
+- **Log capture point:** The three plaintext packets the GCS sent into the tunnel. Save as `step7-gcs-inner.log`.
+- **Log capture point:** The pre-control, the out-of-range route, send and timeout, and the post-control ACK. Save as `step7-sender.log`.
 - **Log capture point:** The isolated proxy counters for the source enforcement check. Save as `step7-proxy.log`.
-- **Log capture point:** The command log for all proxy instances in this run. Save as `step7-commands.log`.
-- **Log capture point:** The command log timestamp and peer assertion. Save as `step7-command-check.log`.
+- **Log capture point:** The step-tagged command log records for all proxy instances in this run. Save as `step7-commands.log`.
+- **Log capture point:** The per-step forward count, peer and timestamp check. Save as `step7-command-check.log`.
 
 ## Sign-off
 
